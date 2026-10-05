@@ -4,7 +4,8 @@ import { currentSignatureIdentity } from '@/lib/org/signature-state';
 import { findUnfilledPlaceholders, type PlaceholderWords } from '@/lib/placeholder-check';
 import { finalizeOutgoing, runPreSendChecks, type OutgoingBodies } from './send-pipeline';
 import { runPluginSendCheck, type PluginSendCheckOutcome } from './plugin-send-check';
-import { externalRecipientsFor } from './send-check-payload';
+import { externalRecipientsFor, inspectAttachments } from './send-check-payload';
+import type { EmbeddedImagePart } from '@/lib/signature-inline-images';
 // Registers the organisation signature check and the disclaimer.
 import '@/lib/org/outgoing';
 
@@ -25,6 +26,11 @@ export interface QuickReplyQuestions {
   ask: (question: QuickReplyQuestion) => Promise<boolean>;
 }
 
+/** What a quick reply sends: the bodies and the inline parts the HTML names. */
+export interface QuickReplyBodies extends OutgoingBodies {
+  inlineParts: EmbeddedImagePart[];
+}
+
 /**
  * The bodies a quick reply sends: the typed text with the signature, as
  * HTML too when the signature is HTML, after the same warnings, pre-send
@@ -35,6 +41,10 @@ export interface QuickReplyQuestions {
  * (onBeforeEmailSend) run on it too, after the organisation signature and
  * before the disclaimer, as in the composer; `onSendCheckStopped` hears
  * why one stopped it.
+ *
+ * `embedImages` turns the signature's marked images into inline parts once
+ * the user confirmed and before the finalisers, as the composer does, so
+ * the send checks see the body and the parts that go out.
  *
  * `insertSignature` is the user's reply/forward signature toggle: false
  * sends the bare typed text, with no signature of the user's own. The
@@ -58,7 +68,10 @@ export async function prepareQuickReply(input: {
   composerId?: string;
   questions?: QuickReplyQuestions;
   onSendCheckStopped?: (outcome: Exclude<PluginSendCheckOutcome, 'allowed'>) => void;
-}): Promise<OutgoingBodies | null> {
+  embedImages?: (html: string) => Promise<{ html: string; attachments: EmbeddedImagePart[] }>;
+  /** Reads up to `bytes` bytes of an uploaded inline part, for the send checks. */
+  readPart?: (part: EmbeddedImagePart, bytes: number) => Promise<ArrayBuffer>;
+}): Promise<QuickReplyBodies | null> {
   const { body, separator, questions } = input;
 
   // The composer's warnings, in its order. Only the typed text counts: the
@@ -89,7 +102,7 @@ export async function prepareQuickReply(input: {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/\n/g, '<br>');
-  const html = insertSignature && signatureIdentity?.htmlSignature?.trim()
+  let html = insertSignature && signatureIdentity?.htmlSignature?.trim()
     ? appendHtmlSignature(`<div>${escapedBody}</div>`, signatureIdentity, { separator })
     : undefined;
 
@@ -109,6 +122,12 @@ export async function prepareQuickReply(input: {
   if (!(await runPreSendChecks(context))) return null;
   // Asked last, as in the composer, so an answered warning doesn't ask twice.
   if (questions?.confirmSend && !(await questions.ask({ kind: 'send' }))) return null;
+  let inlineParts: EmbeddedImagePart[] = [];
+  if (html && input.embedImages) {
+    const embedded = await input.embedImages(html);
+    html = embedded.html;
+    inlineParts = embedded.attachments;
+  }
   const bodies = finalizeOutgoing({ html, text }, context);
   // A quick reply used to skip plugins' send checks: a way around them.
   const outcome = await runPluginSendCheck(async () => ({
@@ -120,7 +139,10 @@ export async function prepareQuickReply(input: {
     textBody: bodies.text,
     identityId: input.identityId ?? '',
     fromEmail: input.fromEmail,
-    attachments: [],
+    attachments: await inspectAttachments(inlineParts.map((part) => ({
+      name: part.name, type: part.type, size: part.size, blobId: part.blobId, inline: true,
+      ...(input.readPart ? { load: (bytes: number) => input.readPart!(part, bytes) } : {}),
+    }))),
     inReplyTo: input.inReplyTo,
     surface: 'quick-reply',
     mode: 'reply',
@@ -133,5 +155,5 @@ export async function prepareQuickReply(input: {
     input.onSendCheckStopped?.(outcome);
     return null;
   }
-  return finalizeOutgoing(bodies, context, 'last');
+  return { ...finalizeOutgoing(bodies, context, 'last'), inlineParts };
 }

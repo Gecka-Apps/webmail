@@ -164,6 +164,8 @@ import { externalRecipientsFor, inspectAttachments, sniffFile } from "@/lib/outg
 import { whenPolicySettled } from "@/stores/policy-store";
 import { ClassificationLabelPicker, type ClassificationPickerHandle } from "./classification-label-picker";
 import { useComposerClassification } from "./use-composer-classification";
+import { embedSignatureImages, type EmbeddedImagePart } from "@/lib/signature-inline-images";
+import { SIGNATURE_IMAGE_EMBEDDING, signatureImageResolver } from "@/lib/signature-image-fetch";
 import { findComposeIdentityId, findDraftIdentityId, findReplyIdentityId, resolveReplyFrom } from "@/lib/reply-identity";
 import { isReplyOnlyIdentity } from "@/lib/reply-only-identities";
 import { askReplyIdentity, hasReplyIdentityPlugins } from "@/lib/plugin-reply-identity";
@@ -4743,16 +4745,11 @@ export function EmailComposer({
 
     const rewritten = plainTextMode ? null : rewriteInlineImages(body);
     const composeStyleCss = composeTextStyleCss(composeStyle);
-    // What the send-pipeline finalisers add (organisation signature) goes in
-    // here, on the send only: drafts never get it. The `last` stage (the
-    // disclaimer) runs on what goes out once plugins had their say, below.
-    const { html: finalHtmlBody, text: finalBody } = finalizeOutgoing({
-      html: plainTextMode ? undefined : `${composeStyleCss ? `<div style="${composeStyleCss}">` : '<div>'}${rewritten!.html}</div>${buildSignatureHtml()}`,
-      text: builtTextBody,
-    }, outgoingContext);
     const lastStage = (html: string | undefined, text: string) =>
       finalizeOutgoing({ html: html || undefined, text }, outgoingContext, 'last');
-    const inlineAttachments = rewritten?.attachments ?? [];
+    let htmlBodyPart = rewritten?.html ?? '';
+    let htmlSignaturePart = plainTextMode ? '' : buildSignatureHtml();
+    const inlineAttachments: EmbeddedImagePart[] = rewritten?.attachments ?? [];
     // The message as it is now, once onSend has it: the host may close the
     // composer before the send is through.
     let handedToHost: ComposerDraftData | null = null;
@@ -4761,6 +4758,33 @@ export function EmailComposer({
       // Whether it waits is asked now; when it goes is worked out once
       // every question below is answered.
       const sendDelayTime = await decideSendDelay(delayedUntil);
+
+      // Signature images marked for embedding become cid: parts. One that
+      // cannot be fetched goes out as a remote link; outside the Lite build,
+      // which has no fetcher, the user is told.
+      const signatureImageClient = composerClientRef.current ?? client;
+      if (!plainTextMode && signatureImageClient) {
+        const resolveImage = signatureImageResolver(signatureImageClient);
+        const [inBody, appended] = await Promise.all([
+          embedSignatureImages(htmlBodyPart, resolveImage, { scope: 'body' }),
+          embedSignatureImages(htmlSignaturePart, resolveImage, { scope: 'signature' }),
+        ]);
+        htmlBodyPart = inBody.html;
+        htmlSignaturePart = appended.html;
+        inlineAttachments.push(...inBody.attachments, ...appended.attachments);
+        const failed = [...inBody.failed, ...appended.failed];
+        if (failed.length > 0 && SIGNATURE_IMAGE_EMBEDDING) {
+          toast.warning(t('signature_images_not_embedded', { count: failed.length }), failed.join('\n'));
+        }
+      }
+      // What the send-pipeline finalisers add (organisation signature) goes in
+      // here, on the send only: drafts never get it. The `last` stage (the
+      // disclaimer) runs on what goes out once plugins had their say, below.
+      const { html: finalHtmlBody, text: finalBody } = finalizeOutgoing({
+        html: plainTextMode ? undefined : `${composeStyleCss ? `<div style="${composeStyleCss}">` : '<div>'}${htmlBodyPart}</div>${htmlSignaturePart}`,
+        text: builtTextBody,
+      }, outgoingContext);
+
       // Let plugins veto the send (external-mail warning, mistyped-domain
       // guards, send checks). Returning false from any handler aborts before
       // either the S/MIME or standard JMAP path runs. What a send check needs

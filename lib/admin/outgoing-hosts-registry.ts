@@ -197,6 +197,7 @@ export const BUILT_URL_FILES: readonly { file: string; why: string }[] = [
   { file: 'lib/desktop/policy-schema.ts', why: 'parses a host out of a policy value to check it, and fetches nothing' },
   { file: 'app/(main)/admin/_pages/marketplace-detail.tsx', why: "link to an extension's source host, from the directory's answer" },
   { file: 'app/(main)/setup/page.tsx', why: "the instance's own origin, and scheme checks of the admin-entered server URL" },
+  { file: 'app/api/inline-image/route.ts', why: "scheme check of a signature image URL and of each redirect, the user's own content like an iCal feed" },
   { file: 'app/api/plugin-secrets/route.ts', why: "scheme check of a credential's server URL" },
   { file: 'lib/admin/organisation-policy.ts', why: 'parses and normalises the company calendar feed URLs an admin entered (webcal to https)' },
   { file: 'components/admin/org/sections/company-calendars-section.tsx', why: 'checks the company calendar feed URL the admin is typing' },

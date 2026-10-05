@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { Identity, EmailAddress } from '@/lib/jmap/types';
 import { sanitizeSignatureHtml, sanitizeSignatureHtmlForDisplay } from '@/lib/email-sanitization';
+import { setSignatureImageEmbedding, signatureImageEmbedding } from '@/lib/signature-inline-images';
+import { SIGNATURE_IMAGE_EMBEDDING } from '@/lib/signature-image-fetch';
 import { getEmailValidationError, validateEmailList } from '@/lib/validation';
 import { getPlainTextSignature } from '@/lib/signature-utils';
 import { useOrgSignatureSetup } from '@/hooks/use-org-signature';
@@ -67,6 +69,23 @@ export function IdentityForm({ identity, onSave, onCancel, onDirtyChange, signat
   // The size the server refused the signature at (#2032).
   const [refusedBytes, setRefusedBytes] = useState<number | null>(null);
   const currentSignatureBytes = () => signatureBytes(formData.htmlSignature ?? '', formData.textSignature ?? '', plainTextMode);
+  const [embedTooLong, setEmbedTooLong] = useState(false);
+
+  const imageEmbedding = signatureImageEmbedding(formData.htmlSignature ?? '');
+
+  // The marker lives in the signature itself, the only place Stalwart keeps
+  // per-identity data, so toggling rewrites the HTML the editor shows. It
+  // adds a few bytes: a signature the server already refused at this size is
+  // not grown past it.
+  const toggleImageEmbedding = (enabled: boolean) => {
+    const next = setSignatureImageEmbedding(formData.htmlSignature ?? '', enabled);
+    if (refusedBytes !== null && signatureBytes(next, formData.textSignature ?? '', false) >= refusedBytes) {
+      setEmbedTooLong(true);
+      return;
+    }
+    setEmbedTooLong(false);
+    setFormData({ ...formData, htmlSignature: next });
+  };
 
   // The admin's `signature` restriction: locked shows the signature this
   // address sends with, read-only; hidden shows no signature editor.
@@ -313,21 +332,47 @@ export function IdentityForm({ identity, onSave, onCancel, onDirtyChange, signat
         />
       )}
 
-      {signatureEditable && (
+      {signatureEditable && (<>
         <SignatureEditor
           html={formData.htmlSignature ?? ''}
           text={formData.textSignature ?? ''}
           plainOnly={plainTextMode}
           disabled={isSubmitting}
           refusedBytes={refusedBytes}
-          onChange={(next) => setFormData({ ...formData, ...next })}
+          onChange={(next) => {
+            setEmbedTooLong(false);
+            setFormData({ ...formData, ...next });
+          }}
           note={org.signature ? (
             <p className="text-xs text-muted-foreground mt-1" data-testid="identity-org-signature-default">
               {tOrg('identity_default')}
             </p>
           ) : null}
         />
-      )}
+        {SIGNATURE_IMAGE_EMBEDDING && !plainTextMode && imageEmbedding.images > 0 && (
+          <div className="mt-2">
+            <label className="flex items-center gap-2 cursor-pointer text-sm text-foreground">
+              <input
+                type="checkbox"
+                checked={imageEmbedding.embedded}
+                onChange={(e) => toggleImageEmbedding(e.target.checked)}
+                disabled={isSubmitting}
+                aria-describedby="identity-embed-images-hint"
+                className="rounded border-border text-primary focus:ring-ring"
+              />
+              {t('embed_images_label')}
+            </label>
+            <p id="identity-embed-images-hint" className="text-xs text-muted-foreground mt-1">
+              {t('embed_images_hint')}
+            </p>
+            {embedTooLong && (
+              <p className="text-xs text-destructive mt-1" role="alert">
+                {t('embed_images_too_long')}
+              </p>
+            )}
+          </div>
+        )}
+      </>)}
 
       {/* Actions */}
       <div className="flex justify-end gap-2 pt-4">

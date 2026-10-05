@@ -189,6 +189,8 @@ import { phishingMarkedNow } from "@/hooks/use-phishing-report";
 import { automaticLabel, classifyOutgoing, labelSourceHeaders, reopenedLabelChoice } from "@/lib/outgoing/classification";
 import { loadEnglishMessages } from "@/i18n/english-catalog";
 import type { PlaceholderWords } from "@/lib/placeholder-check";
+import { embedSignatureImages } from "@/lib/signature-inline-images";
+import { SIGNATURE_IMAGE_EMBEDDING, signatureImageResolver } from "@/lib/signature-image-fetch";
 import { computeReplyThreadingHeaders } from "@/lib/email-threading";
 import { openMailImport } from "@/stores/mail-transfer-store";
 import { deliveryAddresses, resolveComposeAccountEmail } from "@/lib/reply-identity";
@@ -5646,6 +5648,16 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
       subject: replySubject,
       inReplyTo: threading?.inReplyTo?.[0],
       composerId: extra?.composerId,
+      // The typed text is escaped, so every image in the HTML body comes from
+      // the signature: marked ones become cid: parts.
+      embedImages: async (html) => {
+        const embedded = await embedSignatureImages(html, signatureImageResolver(client), { scope: 'signature' });
+        if (embedded.failed.length > 0 && SIGNATURE_IMAGE_EMBEDDING) {
+          toast.warning(t('email_composer.signature_images_not_embedded', { count: embedded.failed.length }), embedded.failed.join('\n'));
+        }
+        return embedded;
+      },
+      readPart: (part, bytes) => client.fetchBlobArrayBuffer(part.blobId, part.name, part.type, undefined, bytes),
       // A plugin that said no told the user; one that crashed didn't.
       onSendCheckStopped: (outcome) => {
         if (outcome === 'failed') toast.error(t('email_composer.send_guard_failed'));
@@ -5663,7 +5675,7 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
       },
     });
     if (!prepared) return false;
-    const { html: finalHtmlBody, text: finalBody } = prepared;
+    const { html: finalHtmlBody, text: finalBody, inlineParts: signatureImageParts } = prepared;
 
     const originalEmailId = selectedEmail.id;
     const originalSource = emailWriteSource(selectedEmail, client);
@@ -5699,7 +5711,7 @@ export function MailApp({ linkSegments: routeSegments }: MailAppProps = {}) {
       undefined,
       headerFromName,
       finalHtmlBody,
-      undefined,
+      signatureImageParts.length > 0 ? signatureImageParts : undefined,
       threading?.inReplyTo,
       threading?.references,
       delayedUntil,

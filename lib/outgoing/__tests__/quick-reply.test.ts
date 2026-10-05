@@ -172,3 +172,39 @@ describe('prepareQuickReply and plugin send checks', () => {
     expect(order).toEqual(['plugin', 'last']);
   });
 });
+
+describe('prepareQuickReply and signature images', () => {
+  const part = { blobId: 'b1', name: 'logo.png', type: 'image/png', size: 8, disposition: 'inline' as const, cid: 'sig1' };
+  const embedImages = vi.fn(async (body: string) => ({
+    html: body.replace('<b>Me</b>', '<b>Me</b><img src="cid:sig1">'),
+    attachments: [part],
+  }));
+
+  afterEach(() => embedImages.mockClear());
+
+  it('shows the send checks the embedded body and its inline parts', async () => {
+    const seen: OutgoingEmail[] = [];
+    emailHooks.onBeforeEmailSend.register('guard', (email: OutgoingEmail) => { seen.push(email); return undefined; });
+    const readPart = vi.fn(async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).buffer);
+    const out = await prepareQuickReply({ ...input(html), embedImages, readPart });
+    expect(seen[0].htmlBody).toContain('src="cid:sig1"');
+    expect(seen[0].attachments).toEqual([
+      expect.objectContaining({ name: 'logo.png', type: 'image/png', size: 8, blobId: 'b1', inline: true, sniffedType: 'image/png' }),
+    ]);
+    expect(readPart).toHaveBeenCalledWith(part, expect.any(Number));
+    expect(out?.html).toContain('src="cid:sig1"');
+    expect(out?.inlineParts).toEqual([part]);
+  });
+
+  it('uploads nothing when the user does not confirm the send', async () => {
+    const q: QuickReplyQuestions = { placeholderWords: null, attachmentKeywords: null, confirmSend: true, ask: async () => false };
+    expect(await prepareQuickReply({ ...input(html), embedImages, questions: q })).toBeNull();
+    expect(embedImages).not.toHaveBeenCalled();
+  });
+
+  it('leaves a plain-text reply alone', async () => {
+    const out = await prepareQuickReply({ ...input(text), embedImages });
+    expect(embedImages).not.toHaveBeenCalled();
+    expect(out?.inlineParts).toEqual([]);
+  });
+});
